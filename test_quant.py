@@ -44,14 +44,14 @@ builtins.print = custom_print
 
 def get_args_parser():
     parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--model", default="deit_small",
+    parser.add_argument("--model", default="vit_base",
                         choices=['vit_tiny', 'vit_small', 'vit_base', 'vit_large',
                                  'deit_tiny', 'deit_small', 'deit_base', 
                                  'swin_tiny', 'swin_small', 'swin_base', 'swin_base_384'],
                         help="model")
-    parser.add_argument('--config', type=str, default="./configs/vit_config.py",
+    parser.add_argument('--config', type=str, default="./configs/3bit.py",
                         help="File path to import Config class from")
-    parser.add_argument('--dataset', default="/dataset/imagenet/",
+    parser.add_argument('--dataset', default="D:\tiimm\timmvit",
                         help='path to dataset')
     parser.add_argument("--calib-size", default=argparse.SUPPRESS,
                         type=int, help="size of calibration set")

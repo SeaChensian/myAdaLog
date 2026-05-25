@@ -9,6 +9,31 @@ from timm.models.vision_transformer import Attention
 from timm.models.swin_transformer import WindowAttention
 from types import MethodType
 from tqdm import tqdm
+import re
+
+def _validate_bits(cfg, name, op, bits):
+    allowed = getattr(cfg, "allowed_bits", None)
+    if not allowed:
+        return
+    for k, v in bits.items():
+        if v not in allowed:
+            raise ValueError(f"{name} {op} {k} bit={v} not in allowed_bits={allowed}")
+def _block_key(name):
+    m = re.search(r"(layers\.\d+\.blocks\.\d+)", name)
+    if m:
+        return m.group(1)
+    m = re.search(r"(blocks\.\d+)", name)
+    if m:
+        return m.group(1)
+    return None
+
+def _pick_bits(cfg, name, op, fallback):
+    bits = getattr(cfg, "bits_default", {}).get(op)
+    block_key = _block_key(name)
+    per_layer = getattr(cfg, "bits_per_layer", {})
+    if block_key and op in per_layer.get(block_key, {}):
+        bits = per_layer[block_key][op]
+    return bits if bits is not None else fallback
 
 
 class MatMul(nn.Module):
@@ -97,7 +122,7 @@ def wrap_modules_in_net(model, cfg, reparam=False):
         if isinstance(module, MatMul):
             idx = idx + 1 if idx != 0 else idx
             matmul_kwargs = {
-                'B_bit': cfg.a_bit,
+                #'B_bit': cfg.a_bit,
                 'mode': 'raw',
                 'calib_batch_size': cfg.calib_batch_size,
                 'search_round': cfg.search_round,
@@ -107,19 +132,34 @@ def wrap_modules_in_net(model, cfg, reparam=False):
                 'fpcs': cfg.fpcs,
                 'steps': cfg.steps,
             }
-            if 'matmul2' in name:
+            '''if 'matmul2' in name:
                 new_module = PostSoftmaxAsymmetricallyBatchingQuantMatMul(
                     A_bit = cfg.s_bit,
                     **matmul_kwargs,
                     quantizer = cfg.post_softmax_quantizer,
+                )'''
+            if 'matmul2' in name:
+                bits = _pick_bits(cfg, name, "av", {"A": cfg.s_bit, "B": cfg.a_bit})
+                _validate_bits(cfg, name, "qk", bits)
+                new_module = PostSoftmaxAsymmetricallyBatchingQuantMatMul(
+                    A_bit=bits["A"], B_bit=bits["B"],
+                    **matmul_kwargs, quantizer=cfg.post_softmax_quantizer
                 )
-            else:
+                '''else:
                 new_module = AsymmetricallyBatchingQuantMatMul(
                     A_bit = cfg.a_bit,
                     **matmul_kwargs
                 )
+                setattr(father_module, name[idx:], new_module)'''
+            else:
+                bits = _pick_bits(cfg, name, "qk", {"A": cfg.a_bit, "B": cfg.a_bit})
+                new_module = AsymmetricallyBatchingQuantMatMul(
+                    A_bit=bits["A"], B_bit=bits["B"],
+                    **matmul_kwargs
+                )
             setattr(father_module, name[idx:], new_module)
-        if isinstance(module, nn.Linear):
+            
+        '''if isinstance(module, nn.Linear):
             cur_a_bit = cfg.qhead_a_bit if 'head' in name else cfg.a_bit
             linear_kwargs = {
                 'in_features': module.in_features,
@@ -134,9 +174,42 @@ def wrap_modules_in_net(model, cfg, reparam=False):
                 'n_V': 3 if 'qkv' in name else 1,
                 'fpcs': cfg.fpcs,
                 'steps': cfg.steps,
+            }'''
+        if isinstance(module, nn.Linear):
+            cur_a_bit = cfg.qhead_a_bit if 'head' in name else cfg.a_bit
+            op = "linear"
+            if "qkv" in name:
+                op = "qkv"
+            elif "proj" in name:
+                op = "proj"
+            elif "fc1" in name:
+                op = "fc1"
+            elif "fc2" in name:
+                op = "fc2"
+            elif "head" in name:
+                op = "head"
+
+            bits = _pick_bits(cfg, name, op, {"w": cfg.w_bit, "a": cur_a_bit})
+            _validate_bits(cfg, name, "qk", bits)
+            w_bit = bits["w"]
+            cur_a_bit = bits["a"]
+
+            linear_kwargs = {
+                'in_features': module.in_features,
+                'out_features': module.out_features,
+                'bias': module.bias is not None,
+                'mode': 'raw',
+                'w_bit': w_bit,
+                'a_bit': cur_a_bit,
+                'calib_batch_size': cfg.calib_batch_size,
+                'search_round': cfg.search_round,
+                'eq_n': cfg.eq_n,
+                'n_V': 3 if 'qkv' in name else 1,
+                'fpcs': cfg.fpcs,
+                'steps': cfg.steps,
             }
             idx = idx + 1 if idx != 0 else idx
-            if cur_a_bit == cfg.w_bit and reparam and ('qkv' in name or 'reduction' in name or 'fc1' in name):
+            if cur_a_bit == w_bit and reparam and ('qkv' in name or 'reduction' in name or 'fc1' in name):
                 idxx = father_name.rfind('.')
                 idxx = 0 if idxx == -1 else idxx
                 grandfather_name = father_name[:idxx]
