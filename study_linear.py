@@ -29,3 +29,16 @@ class minmaxlinear(nn.Linear):
         w_q=self.w_quant(self.weight)
         result=F.linear(x_q,w_q,self.bias)
         return result
+    
+
+class channelwiselinear(minmaxlinear):
+   def __init__(self,in_features,out_features,a_bit,w_bit,mode,bias:bool=False):
+      super().__init__(in_features, out_features, bias,mode)
+      self.a_quant=uniform(a_bit,symmetric=True,channelwise=True)
+      self.w_quant=uniform(w_bit,symmetric=True,channelwise=True)
+
+
+   def search_a_scale(self):
+      initial_a_scale=self.raw_input.
+      
+      

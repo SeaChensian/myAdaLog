@@ -1,0 +1,11 @@
+import torch
+import timm
+import os
+
+os.makedirs("checkpoints/vit_raw", exist_ok=True)
+
+model_name = "vit_base_patch16_224"
+model = timm.create_model(model_name, pretrained=True)
+ckpt_path = f"checkpoints/vit_raw/{model_name}.pth"
+torch.save(model.state_dict(), ckpt_path)
+print("saved:", ckpt_path)

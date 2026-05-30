@@ -1,0 +1,127 @@
+class Config:
+    def __init__(self):
+        # ========== 基础校准设置 ==========
+        self.calib_size = 32
+        self.optim_size = 1024
+        self.calib_batch_size = 32
+        self.optim_batch_size = 32
+        
+        # ========== 默认量化位宽 ==========
+        self.w_bit = 4
+        self.a_bit = 4
+        self.s_bit = 4
+        self.qconv_a_bit = 8
+        self.qhead_a_bit = 8
+        
+        # ========== 量化器配置 ==========
+        self.matmul_head_channel_wise = True
+        self.post_softmax_quantizer = 'adalog'
+        self.post_gelu_quantizer = 'adalog'
+        
+        # ========== 搜索设置 ==========
+        self.eq_n = 128
+        self.search_round = 3
+        self.fpcs = True
+        self.steps = 6
+        
+        # ========== 优化设置 ==========
+        self.keep_gpu = True
+        self.train_act = True
+        
+        # ========== 混合精度配置（逐模块） ==========
+        self.per_module_bits = {
+            # ============ Patch Embedding ============
+            'patch_embed.proj': {'w_bit': 8, 'a_bit': 8},
+            
+            # ============ Block 0 (输入层，高精度) ============
+            'blocks.0.attn.qkv': {'w_bit': 8, 'a_bit': 8},
+            'blocks.0.attn.proj': {'w_bit': 6, 'a_bit': 6},
+            'blocks.0.attn.matmul1': {'a_bit': 8, 'b_bit': 8},
+            'blocks.0.attn.matmul2': {'a_bit': 6, 'b_bit': 6},
+            'blocks.0.mlp.fc1': {'w_bit': 6, 'a_bit': 6},
+            'blocks.0.mlp.fc2': {'w_bit': 6, 'a_bit': 6},
+            
+            # ============ Block 1 ============
+            'blocks.1.attn.qkv': {'w_bit': 6, 'a_bit': 6},
+            'blocks.1.attn.proj': {'w_bit': 6, 'a_bit': 6},
+            'blocks.1.attn.matmul1': {'a_bit': 6, 'b_bit': 6},
+            'blocks.1.attn.matmul2': {'a_bit': 6, 'b_bit': 6},
+            'blocks.1.mlp.fc1': {'w_bit': 5, 'a_bit': 5},
+            'blocks.1.mlp.fc2': {'w_bit': 5, 'a_bit': 5},
+            
+            # ============ Block 2 ============
+            'blocks.2.attn.qkv': {'w_bit': 6, 'a_bit': 6},
+            'blocks.2.attn.proj': {'w_bit': 5, 'a_bit': 5},
+            'blocks.2.attn.matmul1': {'a_bit': 6, 'b_bit': 6},
+            'blocks.2.attn.matmul2': {'a_bit': 5, 'b_bit': 5},
+            'blocks.2.mlp.fc1': {'w_bit': 5, 'a_bit': 5},
+            'blocks.2.mlp.fc2': {'w_bit': 5, 'a_bit': 5},
+            
+            # ============ Block 3-8 (中间层，低精度) ============
+            'blocks.3.attn.qkv': {'w_bit': 4, 'a_bit': 4},
+            'blocks.3.attn.proj': {'w_bit': 4, 'a_bit': 4},
+            'blocks.3.attn.matmul1': {'a_bit': 4, 'b_bit': 4},
+            'blocks.3.attn.matmul2': {'a_bit': 4, 'b_bit': 4},
+            'blocks.3.mlp.fc1': {'w_bit': 4, 'a_bit': 4},
+            'blocks.3.mlp.fc2': {'w_bit': 4, 'a_bit': 4},
+            
+            'blocks.4.attn.qkv': {'w_bit': 4, 'a_bit': 4},
+            'blocks.4.attn.proj': {'w_bit': 4, 'a_bit': 4},
+            'blocks.4.attn.matmul1': {'a_bit': 4, 'b_bit': 4},
+            'blocks.4.attn.matmul2': {'a_bit': 4, 'b_bit': 4},
+            'blocks.4.mlp.fc1': {'w_bit': 3, 'a_bit': 3},
+            'blocks.4.mlp.fc2': {'w_bit': 3, 'a_bit': 3},
+            
+            'blocks.5.attn.qkv': {'w_bit': 4, 'a_bit': 4},
+            'blocks.5.attn.proj': {'w_bit': 4, 'a_bit': 4},
+            'blocks.5.attn.matmul1': {'a_bit': 4, 'b_bit': 4},
+            'blocks.5.attn.matmul2': {'a_bit': 4, 'b_bit': 4},
+            'blocks.5.mlp.fc1': {'w_bit': 3, 'a_bit': 3},
+            'blocks.5.mlp.fc2': {'w_bit': 3, 'a_bit': 3},
+            
+            'blocks.6.attn.qkv': {'w_bit': 4, 'a_bit': 4},
+            'blocks.6.attn.proj': {'w_bit': 4, 'a_bit': 4},
+            'blocks.6.attn.matmul1': {'a_bit': 4, 'b_bit': 4},
+            'blocks.6.attn.matmul2': {'a_bit': 4, 'b_bit': 4},
+            'blocks.6.mlp.fc1': {'w_bit': 3, 'a_bit': 3},
+            'blocks.6.mlp.fc2': {'w_bit': 3, 'a_bit': 3},
+            
+            'blocks.7.attn.qkv': {'w_bit': 4, 'a_bit': 4},
+            'blocks.7.attn.proj': {'w_bit': 4, 'a_bit': 4},
+            'blocks.7.attn.matmul1': {'a_bit': 4, 'b_bit': 4},
+            'blocks.7.attn.matmul2': {'a_bit': 4, 'b_bit': 4},
+            'blocks.7.mlp.fc1': {'w_bit': 4, 'a_bit': 4},
+            'blocks.7.mlp.fc2': {'w_bit': 4, 'a_bit': 4},
+            
+            'blocks.8.attn.qkv': {'w_bit': 4, 'a_bit': 4},
+            'blocks.8.attn.proj': {'w_bit': 4, 'a_bit': 4},
+            'blocks.8.attn.matmul1': {'a_bit': 4, 'b_bit': 4},
+            'blocks.8.attn.matmul2': {'a_bit': 4, 'b_bit': 4},
+            'blocks.8.mlp.fc1': {'w_bit': 4, 'a_bit': 4},
+            'blocks.8.mlp.fc2': {'w_bit': 4, 'a_bit': 4},
+            
+            # ============ Block 9-11 (输出层，中高精度) ============
+            'blocks.9.attn.qkv': {'w_bit': 5, 'a_bit': 5},
+            'blocks.9.attn.proj': {'w_bit': 5, 'a_bit': 5},
+            'blocks.9.attn.matmul1': {'a_bit': 5, 'b_bit': 5},
+            'blocks.9.attn.matmul2': {'a_bit': 5, 'b_bit': 5},
+            'blocks.9.mlp.fc1': {'w_bit': 5, 'a_bit': 5},
+            'blocks.9.mlp.fc2': {'w_bit': 5, 'a_bit': 5},
+            
+            'blocks.10.attn.qkv': {'w_bit': 6, 'a_bit': 6},
+            'blocks.10.attn.proj': {'w_bit': 6, 'a_bit': 6},
+            'blocks.10.attn.matmul1': {'a_bit': 6, 'b_bit': 6},
+            'blocks.10.attn.matmul2': {'a_bit': 6, 'b_bit': 6},
+            'blocks.10.mlp.fc1': {'w_bit': 6, 'a_bit': 6},
+            'blocks.10.mlp.fc2': {'w_bit': 6, 'a_bit': 6},
+            
+            'blocks.11.attn.qkv': {'w_bit': 8, 'a_bit': 8},
+            'blocks.11.attn.proj': {'w_bit': 6, 'a_bit': 6},
+            'blocks.11.attn.matmul1': {'a_bit': 8, 'b_bit': 8},
+            'blocks.11.attn.matmul2': {'a_bit': 6, 'b_bit': 6},
+            'blocks.11.mlp.fc1': {'w_bit': 6, 'a_bit': 6},
+            'blocks.11.mlp.fc2': {'w_bit': 6, 'a_bit': 6},
+            
+            # ============ 分类头 ============
+            'head': {'w_bit': 8, 'a_bit': 8},
+        }
