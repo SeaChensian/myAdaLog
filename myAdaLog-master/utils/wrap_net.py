@@ -1,4 +1,5 @@
 import torch
+from tome.merge import bipartite_soft_matching, merge_wavg  # 改这行
 from torch import nn
 from quant_layers.linear import *
 from quant_layers.matmul import *
@@ -97,20 +98,44 @@ class MatMul(nn.Module):
         return A @ B
 def apply_tome_to_model(model, r=13):
     """
-    对所有 Attention 模块设置统一的 ToMe r 值。
-    在量化校准完成后调用，使推理时启用 token merge。
+    官方 ToMe：Block 级 token merge，token 数随层递减。
 
     Args:
-        model: 已包装量化模块的模型
-        r: 每层移除的 token 数，默认 13（对 197 tokens 约 6.5%/层）
+        model: 已标定完成的量化模型
+        r: 每层合并的 token 数（统一），默认 13
     """
-    from timm.models.vision_transformer import Attention
-    applied = 0
+    from timm.models.vision_transformer import Attention, Block
+
+    # 共享状态 dict（所有 block 引用同一个）
+    tome_info = {
+        'size': None,
+        'class_token': model.cls_token is not None,
+    }
+    model._tome_info = tome_info
+
+    # 替换 Attention.forward → 返回 (x, metric)
+    # 替换 Block.forward  → 在 attn/mlp 之间 merge
+    n_attn, n_block = 0, 0
     for module in model.modules():
         if isinstance(module, Attention):
+            module.forward = MethodType(vit_attn_forward_tome, module)
+            n_attn += 1
+        elif isinstance(module, Block):
             module._tome_r = r
-            applied += 1
-    print(f"[ToMe] Applied r={r} to {applied} attention layers")
+            module._tome_info = tome_info
+            module.forward = MethodType(block_forward_tome, module)
+            n_block += 1
+
+    # 每次 forward 前重置 token size（对应官方 make_tome_class 的初始化）
+    orig_forward = model.forward
+
+    def forward_reset(self, *args, **kwargs):
+        self._tome_info['size'] = None
+        return orig_forward(*args, **kwargs)
+
+    model.forward = MethodType(forward_reset, model)
+
+    print(f"[ToMe] Official block-level: r={r}, {n_block} blocks, {n_attn} attn layers")
 
 def vit_attn_forward(self, x):
     B, N, C = x.shape
@@ -119,33 +144,63 @@ def vit_attn_forward(self, x):
     q, k, v = (qkv[0], qkv[1], qkv[2])
     q, k = self.q_norm(q), self.k_norm(k)
 
-    # ========== ToMe Token Merge ==========
-    r = getattr(self, '_tome_r', 0)
-    if r > 0:
-        # 用量化后 k 的跨头平均计算余弦相似度
-        metric = k.mean(dim=1)                     # [B, N, C_per_head]
-        merge_fn, _ = bipartite_soft_matching(
-            metric, r, class_token=True
-        )
-        # 折叠 head 维度后一次性 merge k 和 v
-        # k: [B, H, N, C] → [B, N, C*H] → merge → [B, N-r, C*H] → [B, H, N-r, C]
-        H, Ck = k.shape[1], k.shape[-1]
-        k = merge_fn(k.permute(0, 2, 3, 1).reshape(B, N, Ck * H))
-        k = k.reshape(B, -1, Ck, H).permute(0, 3, 1, 2)
-        v = merge_fn(v.permute(0, 2, 3, 1).reshape(B, N, Ck * H))
-        v = v.reshape(B, -1, Ck, H).permute(0, 3, 1, 2)
-    # =======================================
-
     attn = self.matmul1(q, k.transpose(-2, -1)) * self.scale
     attn = attn.softmax(dim=-1)
     attn = self.attn_drop(attn)
-    x = self.matmul2(attn, v)           # [B,H,N,N-r] @ [B,H,N-r,C] → [B,H,N,C]
+    x = self.matmul2(attn, v)
     x = x.transpose(1, 2).reshape(B, N, C)
     x = self.proj(x)
     x = self.proj_drop(x)
     return x
+def block_forward_tome(self, x):
+    """官方 ToMe Block：在 attention 和 MLP 之间合并 token"""
+    # ---- Attention ----
+    x_attn, metric = self.attn(self.norm1(x))
+    if hasattr(self, 'drop_path1'):
+        x = x + self.drop_path1(x_attn)
+    elif hasattr(self, 'drop_path'):
+        x = x + self.drop_path(x_attn)
+    else:
+        x = x + x_attn
 
+    # ---- ToMe Merge (官方逻辑) ----
+    r = self._tome_r
+    if r > 0:
+        merge_fn, _ = bipartite_soft_matching(
+            metric, r,
+            class_token=self._tome_info['class_token'],
+        )
+        x, self._tome_info['size'] = merge_wavg(
+            merge_fn, x, self._tome_info['size']
+        )
 
+    # ---- MLP ----
+    x_mlp = self.mlp(self.norm2(x))
+    if hasattr(self, 'drop_path2'):
+        x = x + self.drop_path2(x_mlp)
+    elif hasattr(self, 'drop_path'):
+        x = x + self.drop_path(x_mlp)
+    else:
+        x = x + x_mlp
+
+    return x
+def vit_attn_forward_tome(self, x):
+    """ToMe 版 attention：返回 (output, metric)"""
+    B, N, C = x.shape
+    x = self.qkv(x)
+    qkv = x.reshape(B, N, 3, self.num_heads, C // self.num_heads).permute(2, 0, 3, 1, 4)
+    q, k, v = (qkv[0], qkv[1], qkv[2])
+    q, k = self.q_norm(q), self.k_norm(k)
+
+    attn = self.matmul1(q, k.transpose(-2, -1)) * self.scale
+    attn = attn.softmax(dim=-1)
+    attn = self.attn_drop(attn)
+    x = self.matmul2(attn, v)
+    x = x.transpose(1, 2).reshape(B, N, C)
+    x = self.proj(x)
+    x = self.proj_drop(x)
+
+    return x, k.mean(1)
 def swin_attn_forward(self, x, mask=None):
     B_, N, C = x.shape
     x = self.qkv(x)
