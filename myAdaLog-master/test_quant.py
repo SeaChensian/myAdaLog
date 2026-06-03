@@ -9,13 +9,14 @@ import importlib
 import timm
 import copy
 import time
-from utils.wrap_net import print_quant_diagnostics
+import random
 import utils.datasets as mydatasets
 from utils.calibrator import QuantCalibrator
 from utils.block_recon import BlockReconstructor
 from utils.wrap_net import wrap_modules_in_net, wrap_reparamed_modules_in_net
 from utils.test_utils import *
 from datetime import datetime
+from utils.wrap_net import print_quant_diagnostics
 import logging
 
 while True:
@@ -49,15 +50,17 @@ def get_args_parser():
                                  'deit_tiny', 'deit_small', 'deit_base', 
                                  'swin_tiny', 'swin_small', 'swin_base', 'swin_base_384'],
                         help="model")
-    parser.add_argument('--config', type=str, default="./configs\\4bit.py",
+    parser.add_argument('--config', type=str, default="./configs/4bit.py",
                         help="File path to import Config class from")
-    parser.add_argument('--dataset', default="D:\\tiimm\\timmvit",
+    parser.add_argument('--dataset', default="/data1/czx/timmvit/",
                         help='path to dataset')
-    parser.add_argument("--calib-size", default=3,
+    parser.add_argument('--use-config-bits', action='store_true',
+                        help='Use cfg.w_bit/cfg.a_bit uniformly instead of random bit allocation')
+    parser.add_argument("--calib-size", default=6,
                         type=int, help="size of calibration set")
-    parser.add_argument("--calib-batch-size", default=argparse.SUPPRESS,
+    parser.add_argument("--calib-batch-size", default=32,
                         type=int, help="batchsize of calibration set")
-    parser.add_argument("--val-batch-size", default=20,
+    parser.add_argument("--val-batch-size", default=32,
                         type=int, help="batchsize of validation set")
     parser.add_argument("--num-workers", default=8, type=int,
                         help="number of data loading workers (default: 8)")
@@ -78,8 +81,7 @@ def get_args_parser():
     parser.add_argument('--w_bit', type=int, default=argparse.SUPPRESS, help='bit-precision of weights')
     parser.add_argument('--a_bit', type=int, default=argparse.SUPPRESS, help='bit-precision of activation')
     parser.add_argument('--s_bit', type=int, default=argparse.SUPPRESS, help='bit-precision of post softmax activation')
-    parser.add_argument('--use-config-bits', action='store_true',
-                        help='Use cfg.w_bit/cfg.a_bit uniformly instead of random bit allocation')
+    
     # 混合精度搜索参数
     parser.add_argument('--search-mixed-precision', action='store_true',
                         help='Enable NSGA-II mixed-precision search')
@@ -101,6 +103,7 @@ def seed_all(seed):
     np.random.seed(seed)
     torch.cuda.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
+    random.seed(seed) 
 
 
 def get_cur_time():
@@ -181,7 +184,7 @@ def search_mixed_precision_main(args, cfg):
     try:
         model_template = timm.create_model(
             model_zoo[args.model],
-            checkpoint_path='./checkpoints/vit_raw/{}.bin'.format(model_zoo[args.model])
+            checkpoint_path='./checkpoints/vit_raw/{}.pth'.format(model_zoo[args.model])
         )
     except:
         model_template = timm.create_model(model_zoo[args.model], pretrained=True)
@@ -244,6 +247,8 @@ def search_mixed_precision_main(args, cfg):
     logging.info("Use --mp-pareto-output to save results for later analysis.")
     
     return pareto_front
+
+
 
     
 def main(args):
@@ -310,7 +315,7 @@ def main(args):
     
     logging.info('Building model ...')
     try:
-        model = timm.create_model(model_zoo[args.model], checkpoint_path='./checkpoints/vit_raw/{}.bin'.format(model_zoo[args.model]))
+        model = timm.create_model(model_zoo[args.model], checkpoint_path='./checkpoints/vit_raw/{}.pth'.format(model_zoo[args.model]))
     except:
         model = timm.create_model(model_zoo[args.model], pretrained=True)
     full_model = copy.deepcopy(model)
@@ -324,7 +329,7 @@ def main(args):
     logging.info('Building validation dataloader (10 random images from val set) ...')
     # 从 val set 中随机选 10 张做推理验证
     np.random.seed(args.seed)
-    val_indices = np.random.permutation(len(g.val_set))[:10]
+    val_indices = np.random.permutation(len(g.val_set))[:5000]
     val_subset = torch.utils.data.Subset(g.val_set, val_indices)
     val_loader = torch.utils.data.DataLoader(
         val_subset, batch_size=args.val_batch_size, shuffle=False,
@@ -333,12 +338,13 @@ def main(args):
     criterion = nn.CrossEntropyLoss().to(device)
 
     # ====== 验证原始 FP32 模型 ======
-    # logging.info('Validating original FP32 model on the same {} images ...'.format(len(val_indices)))
-    # val_loss, val_prec1, val_prec5 = validate(val_loader, model, criterion, print_freq=args.print_freq, device=device)
-    # logging.info('Original FP32 model -> Loss: {:.4f}, Prec@1: {:.3f}%, Prec@5: {:.3f}%'.format(val_loss, val_prec1, val_prec5))
+    #logging.info('Validating original FP32 model on the same {} images ...'.format(len(val_indices)))
+    #val_loss, val_prec1, val_prec5 = validate(val_loader, model, criterion, print_freq=args.print_freq, device=device)
+    #logging.info('Original FP32 model -> Loss: {:.4f}, Prec@1: {:.3f}%, Prec@5: {:.3f}%'.format(val_loss, val_prec1, val_prec5))
     # ===============================
 
     reparam = args.load_calibrate_checkpoint is None and args.load_optimize_checkpoint is None
+    reparam=False
     logging.info('Wraping quantiztion modules (reparam: {}) ...'.format(reparam))
     from utils.calibrator import collect_fp32_baseline
     seed_all(args.seed) 
@@ -346,7 +352,6 @@ def main(args):
                                             batch_size=cfg.calib_batch_size, 
                                             seed=args.seed)
     fp32_baseline = collect_fp32_baseline(model, calib_loader_for_baseline, device)
-
     use_cfg_bits = getattr(args, 'use_config_bits', False)
     model = wrap_modules_in_net(model, cfg, reparam=reparam, use_config_bits=use_cfg_bits)
     model.to(device)
@@ -357,22 +362,24 @@ def main(args):
             logging.info(f"Restoring checkpoint from '{args.load_calibrate_checkpoint}'")
             model = load_model(model, args, device, mode='calibrate')
             if args.test_calibrate_checkpoint:
-
+               
                 val_loss, val_prec1, val_prec5 = validate(val_loader, model, criterion, print_freq=args.print_freq, device=device)
         else:
             logging.info("{} - start calibration".format(get_cur_time()))
             calib_loader = g.calib_loader(num=cfg.calib_size, batch_size=cfg.calib_batch_size, seed=args.seed)
             quant_calibrator = QuantCalibrator(model, calib_loader)
-            quant_calibrator.batching_quant_calib()
+            quant_calibrator.batching_quant_calib(fp32_baseline=fp32_baseline)
             model = wrap_reparamed_modules_in_net(model)
             model.to(device)
             logging.info("{} - calibration finished.".format(get_cur_time()))
+            from utils.wrap_net import apply_tome_to_model
+            apply_tome_to_model(model, r=13)
             if not args.optimize:
                 finish_training(model)
             save_model(model, args, cfg, mode='calibrate')
-            
+        
             logging.info('Validating after calibration ...')
-            print_quant_diagnostics(model, val_loader, device=device)
+           
             val_loss, val_prec1, val_prec5 = validate(val_loader, model, criterion, print_freq=args.print_freq, device=device)
     
     if args.optimize:

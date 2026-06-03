@@ -11,12 +11,106 @@ from timm.models.swin_transformer import WindowAttention
 from types import MethodType
 from tqdm import tqdm
 import re
-BIT_CHOICES = [2, 4, 6, 8]
+from tome.merge import bipartite_soft_matching
+BIT_CHOICES = [ 4, 6, 8]
+FIXED_BIT_DICT = {
+    'blocks.0.attn.matmul1': (4, 8),
+    'blocks.0.attn.matmul2': (6, 4),
+    'blocks.0.attn.proj': (8, 4),
+    'blocks.0.attn.qkv': (4, 4),
+    'blocks.0.mlp.fc1': (8, 8),
+    'blocks.0.mlp.fc2': (8, 4),
+    'blocks.1.attn.matmul1': (8, 6),
+    'blocks.1.attn.matmul2': (4, 4),
+    'blocks.1.attn.proj': (4, 8),
+    'blocks.1.attn.qkv': (4, 4),
+    'blocks.1.mlp.fc1': (8, 4),
+    'blocks.1.mlp.fc2': (8, 4),
+    'blocks.10.attn.matmul1': (6, 4),
+    'blocks.10.attn.matmul2': (6, 4),
+    'blocks.10.attn.proj': (8, 8),
+    'blocks.10.attn.qkv': (4, 8),
+    'blocks.10.mlp.fc1': (6, 8),
+    'blocks.10.mlp.fc2': (8, 6),
+    'blocks.11.attn.matmul1': (8, 6),
+    'blocks.11.attn.matmul2': (6, 4),
+    'blocks.11.attn.proj': (6, 4),
+    'blocks.11.attn.qkv': (4, 8),
+    'blocks.11.mlp.fc1': (4, 4),
+    'blocks.11.mlp.fc2': (4, 8),
+    'blocks.2.attn.matmul1': (8, 8),
+    'blocks.2.attn.matmul2': (8, 8),
+    'blocks.2.attn.proj': (6, 8),
+    'blocks.2.attn.qkv': (6, 4),
+    'blocks.2.mlp.fc1': (6, 4),
+    'blocks.2.mlp.fc2': (4, 8),
+    'blocks.3.attn.matmul1': (6, 6),
+    'blocks.3.attn.matmul2': (6, 4),
+    'blocks.3.attn.proj': (4, 4),
+    'blocks.3.attn.qkv': (4, 6),
+    'blocks.3.mlp.fc1': (6, 4),
+    'blocks.3.mlp.fc2': (6, 6),
+    'blocks.4.attn.matmul1': (8, 6),
+    'blocks.4.attn.matmul2': (4, 8),
+    'blocks.4.attn.proj': (4, 6),
+    'blocks.4.attn.qkv': (6, 8),
+    'blocks.4.mlp.fc1': (4, 8),
+    'blocks.4.mlp.fc2': (6, 8),
+    'blocks.5.attn.matmul1': (8, 6),
+    'blocks.5.attn.matmul2': (8, 4),
+    'blocks.5.attn.proj': (4, 8),
+    'blocks.5.attn.qkv': (8, 4),
+    'blocks.5.mlp.fc1': (4, 6),
+    'blocks.5.mlp.fc2': (4, 4),
+    'blocks.6.attn.matmul1': (4, 6),
+    'blocks.6.attn.matmul2': (6, 6),
+    'blocks.6.attn.proj': (4, 6),
+    'blocks.6.attn.qkv': (8, 6),
+    'blocks.6.mlp.fc1': (6, 4),
+    'blocks.6.mlp.fc2': (8, 6),
+    'blocks.7.attn.matmul1': (8, 8),
+    'blocks.7.attn.matmul2': (8, 4),
+    'blocks.7.attn.proj': (4, 8),
+    'blocks.7.attn.qkv': (8, 8),
+    'blocks.7.mlp.fc1': (8, 4),
+    'blocks.7.mlp.fc2': (4, 6),
+    'blocks.8.attn.matmul1': (6, 6),
+    'blocks.8.attn.matmul2': (8, 8),
+    'blocks.8.attn.proj': (8, 6),
+    'blocks.8.attn.qkv': (8, 4),
+    'blocks.8.mlp.fc1': (4, 4),
+    'blocks.8.mlp.fc2': (4, 6),
+    'blocks.9.attn.matmul1': (6, 6),
+    'blocks.9.attn.matmul2': (4, 4),
+    'blocks.9.attn.proj': (6, 4),
+    'blocks.9.attn.qkv': (8, 8),
+    'blocks.9.mlp.fc1': (8, 6),
+    'blocks.9.mlp.fc2': (6, 8),
+    'head': (4, 8),
+    'patch_embed.proj': (8, 4),
+}
+
+
 
 class MatMul(nn.Module):
     def forward(self, A, B):
         return A @ B
+def apply_tome_to_model(model, r=13):
+    """
+    对所有 Attention 模块设置统一的 ToMe r 值。
+    在量化校准完成后调用，使推理时启用 token merge。
 
+    Args:
+        model: 已包装量化模块的模型
+        r: 每层移除的 token 数，默认 13（对 197 tokens 约 6.5%/层）
+    """
+    from timm.models.vision_transformer import Attention
+    applied = 0
+    for module in model.modules():
+        if isinstance(module, Attention):
+            module._tome_r = r
+            applied += 1
+    print(f"[ToMe] Applied r={r} to {applied} attention layers")
 
 def vit_attn_forward(self, x):
     B, N, C = x.shape
@@ -24,10 +118,28 @@ def vit_attn_forward(self, x):
     qkv = x.reshape(B, N, 3, self.num_heads, C // self.num_heads).permute(2, 0, 3, 1, 4)
     q, k, v = (qkv[0], qkv[1], qkv[2])
     q, k = self.q_norm(q), self.k_norm(k)
+
+    # ========== ToMe Token Merge ==========
+    r = getattr(self, '_tome_r', 0)
+    if r > 0:
+        # 用量化后 k 的跨头平均计算余弦相似度
+        metric = k.mean(dim=1)                     # [B, N, C_per_head]
+        merge_fn, _ = bipartite_soft_matching(
+            metric, r, class_token=True
+        )
+        # 折叠 head 维度后一次性 merge k 和 v
+        # k: [B, H, N, C] → [B, N, C*H] → merge → [B, N-r, C*H] → [B, H, N-r, C]
+        H, Ck = k.shape[1], k.shape[-1]
+        k = merge_fn(k.permute(0, 2, 3, 1).reshape(B, N, Ck * H))
+        k = k.reshape(B, -1, Ck, H).permute(0, 3, 1, 2)
+        v = merge_fn(v.permute(0, 2, 3, 1).reshape(B, N, Ck * H))
+        v = v.reshape(B, -1, Ck, H).permute(0, 3, 1, 2)
+    # =======================================
+
     attn = self.matmul1(q, k.transpose(-2, -1)) * self.scale
     attn = attn.softmax(dim=-1)
     attn = self.attn_drop(attn)
-    x = self.matmul2(attn, v)
+    x = self.matmul2(attn, v)           # [B,H,N,N-r] @ [B,H,N-r,C] → [B,H,N,C]
     x = x.transpose(1, 2).reshape(B, N, C)
     x = self.proj(x)
     x = self.proj_drop(x)
@@ -69,8 +181,8 @@ def random_create_dict( model) :
                                               random.choice(BIT_CHOICES))
                 layer_bits[f'{name}.matmul2'] = (random.choice(BIT_CHOICES),
                                               random.choice(BIT_CHOICES))
-        return layer_bits    
-    
+        return FIXED_BIT_DICT.copy()  
+  
 def wrap_modules_in_net(model, cfg, reparam=False, precision_config=None, use_config_bits=False):
     """
     将模型中的标准模块替换为量化模块
